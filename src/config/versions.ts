@@ -29,6 +29,7 @@ export const versions: Version[] = [
   { slug: 'v1-42-0', label: 'v1.42.0', isCurrent: false },
   { slug: 'v1-42-7', label: 'v1.42.7', isCurrent: false },
   { slug: 'v1-42-8', label: 'v1.42.8', isCurrent: false },
+  { slug: 'v1-44-1', label: 'v1.44.1', isCurrent: false },
 ];
 
 export const defaultVersion = 'latest';
