@@ -2,31 +2,18 @@ name: 🤖👤 PR · Notificações Slack
 
 on:
   workflow_dispatch:
+    inputs:
+      cleanup:
+        description: Remover conversas de PRs encerrados (desmarcado apenas valida o acesso)
+        type: boolean
+        default: false
   schedule:
     - cron: '5,35 * * * *'
-  pull_request_target:
-    types:
-      - opened
-      - reopened
-      - synchronize
-      - edited
-      - ready_for_review
-      - converted_to_draft
-      - review_requested
-      - review_request_removed
-      - assigned
-      - unassigned
-      - labeled
-      - unlabeled
-      - auto_merge_enabled
-      - auto_merge_disabled
-      - locked
-      - unlocked
-      - closed
   issue_comment:
     types: [created, edited, deleted]
   workflow_run:
     workflows:
+      - "PR · Evento de revisão"
       - "Running Copilot Code Review"
       - "🤖👤 PR/DEV · SonarQube"
     types: [completed]
@@ -56,6 +43,7 @@ jobs:
       - name: Atualizar a conversa do PR sem executar código da contribuição
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
+          CLEANUP: ${{ inputs.cleanup || false }}
           CHANNEL: ${{ vars.SLACK_PUBLIC_CHANNEL_ID }}
           USER_MAP: ${{ vars.SLACK_GITHUB_USER_MAP }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -63,13 +51,18 @@ jobs:
           script: |
             const {createHash} = require('node:crypto');
             const {SLACK_BOT_TOKEN: token, CHANNEL: channel} = process.env;
-            if (!token || !/^C[A-Z0-9]+$/.test(channel)) return core.warning('Configuração do Slack ausente.');
+            if (!token || !/^C[A-Z0-9]+$/.test(channel)) throw new Error('Configuração do Slack ausente.');
             core.setSecret(token);
             const repo = context.repo;
             const {payload, eventName, runId} = context;
             const scheduled = eventName === 'schedule';
             const cleanup = eventName === 'workflow_dispatch';
-            const ci = payload.workflow_run || payload.check_run;
+            const run = payload.workflow_run;
+            const relay = run?.path === '.github/workflows/pr-review-event.yml' && run.event === 'pull_request';
+            const signal = relay && /^PR ([1-9]\d*) \/ ([a-z_]+)$/.exec(run.display_title);
+            if (relay && !signal) return;
+            const action = relay ? signal[2] : payload.action;
+            const ci = relay ? null : run || payload.check_run;
             if (ci && !ci.pull_requests?.length) return;
             const prefix = 'docs-pr-' + payload.repository.id + '-';
             const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 24);
@@ -113,12 +106,18 @@ jobs:
               const [number, fingerprint, previousRun] = id.slice(prefix.length).split('-');
               if (/^[1-9]\d*$/.test(number)) roots.set(Number(number), {ts: msg.ts, fingerprint, previousRun});
             }
+            if (cleanup && process.env.CLEANUP !== 'true') {
+              core.info('Acesso do bot ao canal validado em modo de leitura.');
+              return;
+            }
             const targets = scheduled || cleanup ? [...roots.keys()] :
-              ci ? ci.pull_requests.map(p => p.number) : [payload.pull_request?.number ?? payload.issue?.number];
+              relay ? [Number(signal[1])] : ci ? ci.pull_requests.map(p => p.number) : [payload.pull_request?.number ?? payload.issue?.number];
             for (const number of new Set(targets.filter(Number.isSafeInteger))) {
               const root = roots.get(number);
               const args = {...repo, pull_number: number};
               const {data: pr} = await github.rest.pulls.get(args);
+              // A contribuição não é fonte de autoridade para escolher outro PR.
+              if (relay && (pr.head.sha !== run.head_sha || pr.head.repo?.id !== run.head_repository?.id)) continue;
               if (pr.state === 'closed') {
                 if (!root) continue;
                 const replies = await messages('conversations.replies', {ts: root.ts});
@@ -158,9 +157,9 @@ jobs:
               const event = scheduled ? 'Revisão atualizada' : ci ? 'Validação concluída · ' + ci.conclusion :
                 eventName === 'issue_comment' ? 'Comentário atualizado' :
                 ({opened: 'PR aberto', reopened: 'PR reaberto', synchronize: 'Novos commits', ready_for_review: 'Pronto para revisão',
-                  review_requested: 'Revisão solicitada'})[payload.action] || 'PR atualizado';
+                  review_requested: 'Revisão solicitada'})[action] || 'PR atualizado';
               const mentions = [];
-              if (['opened', 'reopened', 'ready_for_review', 'review_requested'].includes(payload.action)) {
+              if (['opened', 'reopened', 'ready_for_review', 'review_requested'].includes(action)) {
                 const map = JSON.parse(process.env.USER_MAP || '{}');
                 for (const user of payload.requested_reviewer ? [payload.requested_reviewer] : pr.requested_reviewers || []) {
                   const id = map[user.login] || map[user.login.toLowerCase()];

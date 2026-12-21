@@ -1,0 +1,33 @@
+name: PR · Evento de revisão
+run-name: PR ${{ github.event.pull_request.number }} / ${{ github.event.action }}
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - ready_for_review
+      - converted_to_draft
+      - review_requested
+      - review_request_removed
+      - assigned
+      - unassigned
+      - labeled
+      - unlabeled
+      - auto_merge_enabled
+      - auto_merge_disabled
+      - locked
+      - unlocked
+      - closed
+
+permissions: {}
+
+jobs:
+  event:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Sinalizar o evento sem checkout, artefatos ou segredos
+        run: echo "Evento de PR recebido"
