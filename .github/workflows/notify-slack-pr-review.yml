@@ -1,0 +1,174 @@
+name: 🤖👤 PR · Notificações Slack
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '5,35 * * * *'
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - ready_for_review
+      - converted_to_draft
+      - review_requested
+      - review_request_removed
+      - assigned
+      - unassigned
+      - labeled
+      - unlabeled
+      - auto_merge_enabled
+      - auto_merge_disabled
+      - locked
+      - unlocked
+      - closed
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows:
+      - "Running Copilot Code Review"
+      - "🤖👤 PR/DEV · SonarQube"
+    types: [completed]
+  check_run:
+    types: [completed]
+
+# Repositórios públicos não podem chamar workflows privados. Apenas metadados via API.
+permissions:
+  checks: read
+  pull-requests: read
+
+concurrency:
+  group: slack-pr-notify-${{ github.repository }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  notify-slack:
+    if: >-
+      vars.NOTIFY_SLACK_ENABLED == 'true' && vars.NOTIFY_SLACK_PR_ENABLED != 'false' &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'check_run' || github.event.check_run.name != 'notify-slack')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Atualizar a conversa do PR sem executar código da contribuição
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CHANNEL: ${{ vars.SLACK_PUBLIC_CHANNEL_ID }}
+          USER_MAP: ${{ vars.SLACK_GITHUB_USER_MAP }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        with:
+          script: |
+            const {createHash} = require('node:crypto');
+            const {SLACK_BOT_TOKEN: token, CHANNEL: channel} = process.env;
+            if (!token || !/^C[A-Z0-9]+$/.test(channel)) return core.warning('Configuração do Slack ausente.');
+            core.setSecret(token);
+            const repo = context.repo;
+            const {payload, eventName, runId} = context;
+            const scheduled = eventName === 'schedule';
+            const cleanup = eventName === 'workflow_dispatch';
+            const ci = payload.workflow_run || payload.check_run;
+            if (ci && !ci.pull_requests?.length) return;
+            const prefix = 'docs-pr-' + payload.repository.id + '-';
+            const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 24);
+            async function slack(method, params = {}, retry = true) {
+              const url = new URL('https://slack.com/api/' + method);
+              const read = method.startsWith('conversations.');
+              if (read) url.search = new URLSearchParams(params);
+              const response = await fetch(url, {
+                method: read ? 'GET' : 'POST',
+                headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json; charset=utf-8'},
+                body: read ? undefined : JSON.stringify(params),
+                signal: AbortSignal.timeout(15000)
+              });
+              if (response.status === 429 && retry) {
+                const seconds = Number(response.headers.get('retry-after') || 2);
+                await new Promise(resolve => setTimeout(resolve, Math.min(90, seconds) * 1000));
+                return slack(method, params, false);
+              }
+              const data = await response.json();
+              if (!response.ok || !data.ok) throw new Error(method + ' failed');
+              return data;
+            }
+            async function messages(method, extra = {}) {
+              const found = [];
+              let cursor;
+              do {
+                const page = await slack(method, {channel, limit: 100, ...extra, ...(cursor ? {cursor} : {})});
+                found.push(...page.messages);
+                const next = page.response_metadata?.next_cursor;
+                if ((page.has_more && !next) || (next && next === cursor)) throw new Error('Incomplete history');
+                cursor = next;
+              } while (cursor);
+              return found;
+            }
+            const bot = (await slack('auth.test')).user_id;
+            if (!bot) throw new Error('Missing bot identity');
+            const roots = new Map();
+            for (const msg of await messages('conversations.history')) {
+              const id = msg.blocks?.[0]?.block_id;
+              if (msg.user !== bot || !id?.startsWith(prefix)) continue;
+              const [number, fingerprint, previousRun] = id.slice(prefix.length).split('-');
+              if (/^[1-9]\d*$/.test(number)) roots.set(Number(number), {ts: msg.ts, fingerprint, previousRun});
+            }
+            const targets = scheduled || cleanup ? [...roots.keys()] :
+              ci ? ci.pull_requests.map(p => p.number) : [payload.pull_request?.number ?? payload.issue?.number];
+            for (const number of new Set(targets.filter(Number.isSafeInteger))) {
+              const root = roots.get(number);
+              const args = {...repo, pull_number: number};
+              const {data: pr} = await github.rest.pulls.get(args);
+              if (pr.state === 'closed') {
+                if (!root) continue;
+                const replies = await messages('conversations.replies', {ts: root.ts});
+                if (!replies.some(m => m.ts === root.ts && m.user === bot)) continue;
+                for (const reply of replies) {
+                  if (reply.ts !== root.ts && reply.user === bot) await slack('chat.delete', {channel, ts: reply.ts});
+                }
+                await slack('chat.delete', {channel, ts: root.ts});
+                continue;
+              }
+              if (cleanup || pr.draft || root?.previousRun === String(runId) || (ci && ci.head_sha !== pr.head.sha)) continue;
+              const options = {...args, per_page: 100};
+              const reviews = await github.paginate(github.rest.pulls.listReviews, options);
+              const inline = await github.paginate(github.rest.pulls.listReviewComments, options);
+              const fingerprint = hash([reviews, inline].map(rows => rows.map(r =>
+                [r.id, r.state, r.updated_at, r.submitted_at, r.body])));
+              if (scheduled && root?.fingerprint === fingerprint) continue;
+              const decisions = new Map();
+              for (const row of reviews) {
+                if (row.user && row.user.login !== pr.user.login && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(row.state)) {
+                  decisions.set(row.user.login, row.state);
+                }
+              }
+              const votes = [...decisions.values()];
+              const checks = await github.paginate(github.rest.checks.listForRef, {...repo, ref: pr.head.sha, per_page: 100});
+              const failed = checks.some(c => c.name !== 'notify-slack' && ['failure', 'timed_out', 'action_required'].includes(c.conclusion));
+              const status = votes.includes('CHANGES_REQUESTED') ? '🛠️ Ajustes necessários' : failed ? '❌ Falha na validação' : '👀 Em revisão';
+              const heading = status + ' · ' + repo.owner + '/' + repo.repo + ' #' + number;
+              const text = heading + '\n' + pr.title.slice(0, 250) + '\n' + pr.head.ref + ' → ' + pr.base.ref +
+                '\n' + pr.user.login + ' · Aprovações recebidas ' + votes.filter(v => v === 'APPROVED').length;
+              const summary = {
+                channel, text: heading + ' ' + pr.html_url, unfurl_links: false, unfurl_media: false,
+                blocks: [{type: 'section', block_id: prefix + number + '-' + fingerprint + '-' + runId + '-' + process.env.GITHUB_RUN_ATTEMPT,
+                  text: {type: 'plain_text', text}},
+                  {type: 'section', text: {type: 'mrkdwn', text: '<' + pr.html_url + '|Ver PR>'}}]
+              };
+              const event = scheduled ? 'Revisão atualizada' : ci ? 'Validação concluída · ' + ci.conclusion :
+                eventName === 'issue_comment' ? 'Comentário atualizado' :
+                ({opened: 'PR aberto', reopened: 'PR reaberto', synchronize: 'Novos commits', ready_for_review: 'Pronto para revisão',
+                  review_requested: 'Revisão solicitada'})[payload.action] || 'PR atualizado';
+              const mentions = [];
+              if (['opened', 'reopened', 'ready_for_review', 'review_requested'].includes(payload.action)) {
+                const map = JSON.parse(process.env.USER_MAP || '{}');
+                for (const user of payload.requested_reviewer ? [payload.requested_reviewer] : pr.requested_reviewers || []) {
+                  const id = map[user.login] || map[user.login.toLowerCase()];
+                  if (/^[UW][A-Z0-9]+$/.test(id)) mentions.push('<@' + id + '>');
+                }
+              }
+              const ts = root?.ts || (await slack('chat.postMessage', summary)).ts;
+              if (!ts) throw new Error('Missing thread');
+              await slack('chat.postMessage', {channel, thread_ts: ts, text: [event, ...mentions].join(' '), unfurl_links: false});
+              if (root) await slack('chat.update', {...summary, ts});
+            }
