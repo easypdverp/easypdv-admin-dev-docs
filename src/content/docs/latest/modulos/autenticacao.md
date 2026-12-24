@@ -15,6 +15,7 @@ A autenticação usa JWT com renovação de sessão. O `AuthProvider` mantém o 
 | `src/app/modules/auth/core/Auth.tsx` | `AuthProvider`, `AuthInit`, `useAuth` e reexportação de `AuthContext` |
 | `src/app/modules/auth/core/AuthHelpers.ts` | Persistência da autenticação no storage |
 | `src/app/modules/auth/core/_requests.ts` | Login, refresh e consulta do perfil |
+| `src/app/modules/auth/core/googleLogin.ts` | Resolução do `GOOGLE_CLIENT_ID` e controle de exibição do login social |
 | `src/api/axios.ts` | Interceptors e renovação compartilhada de tokens |
 | `src/app/casl/AbilityContext.tsx` | `AbilityProvider`, `useAbility`, `useCanAny` e `Can` |
 
@@ -25,6 +26,7 @@ A autenticação usa JWT com renovação de sessão. O `AuthProvider` mantém o 
 3. Com `auth.token` disponível, `AuthInit` consulta `GET /account/details` por `getUserPreferencesDetails()`.
 4. A resposta `AccountDetailsDto` preenche `currentUser` por `setCurrentUser`.
 5. `AbilityProvider` deriva as permissões de `currentUser.permissions` e os componentes consomem a sessão por `useAuth()`.
+6. Quando `GOOGLE_CLIENT_ID` está disponível, o fluxo de autenticação social usa `GoogleOAuthProvider` e `GoogleLogin` nos pontos de entrada compatíveis.
 
 ### Dados da sessão
 
@@ -34,6 +36,8 @@ A autenticação usa JWT com renovação de sessão. O `AuthProvider` mantém o 
 | `auth.refresh_token` | `string`, opcional | Credencial usada para renovar a sessão |
 | `auth.type` | `string` | Tipo de autenticação usado no header |
 | `currentUser` | `AccountDetailsDto`, opcional | Perfil obtido de `/account/details` |
+| `GOOGLE_CLIENT_ID` | `string` | Identificador do cliente OAuth usado no login com Google |
+| `VITE_DISABLE_GOOGLE_LOGIN` | `string` | Flag de ambiente que desabilita a exibição do login Google |
 
 O perfil é carregado pela API. A leitura do claim `exp` do JWT serve à verificação de expiração do token.
 
@@ -185,68 +189,103 @@ O logout limpa o estado autenticado e remove os tokens armazenados, encerrando a
 | Limpeza do `currentUser` | Interface volta ao estado anônimo |
 | Redirecionamento | Usuário retorna para a tela de acesso |
 
-## Configuração de News na Home
+## Configuração de login com Google
 
-A Home consome a lista de notícias por meio do componente `NewsSection`, que usa `@tanstack/react-query` para buscar dados da API configurada em ambiente.
+O fluxo de autenticação social compartilha o mesmo `GOOGLE_CLIENT_ID` entre os pontos de entrada do sistema. O valor é resolvido em `src/app/modules/auth/core/googleLogin.ts` e controla a renderização do provider OAuth, do botão de login e da prévia de configuração da interface.
 
 ### Arquivo principal
 
 | Arquivo | Responsabilidade |
 |---------|-----------------|
-| `src/app/pages/home/components/NewsSection.tsx` | Renderização da seção de notícias |
-| `src/app/pages/home/core/_requests.ts` | Requisições HTTP da Home |
+| `src/app/modules/auth/core/googleLogin.ts` | Resolução do client ID e flag de desativação |
+| `src/app/modules/auth/AuthWrapper.tsx` | Envolvimento da árvore com `GoogleOAuthProvider` |
+| `src/app/modules/auth/components/Login.tsx` | Exibição do botão de autenticação com Google |
+| `src/app/pages/preferences/interface/components/InterfaceLoginSettings.tsx` | Prévia da tela de login com suporte ao estado do Google |
+| `src/app/pages/preferences/user-session/UserPreferencesPage.tsx` | Seção de contas conectadas e login social |
+| `src/app/pages/preferences/user-session/UserPreferencesWrapper.tsx` | Provider OAuth para a página de preferências de sessão |
 
-### Fluxo de dados
+### Resolução do `GOOGLE_CLIENT_ID`
 
-1. `NewsSection` executa `useQuery({ queryKey: ['home-news'], queryFn: () => getNews(), retry: false })`
-2. `getNews()` lê `VITE_APP_NEWS_API_URL` via `getProjectEnvVariables()`
-3. A requisição é feita com `axios.get<NewsDto[]>(VITE_APP_NEWS_API_URL)`
-4. A resposta é normalizada com `useMemo`
-5. Se a resposta não for um array, a tela usa uma lista vazia
+| Fonte | Descrição |
+|-------|-------------|
+| `import.meta.env.VITE_APP_GOOGLE_CLIENT_ID` | Client ID compilado no build |
+| `VITE_DISABLE_GOOGLE_LOGIN` | Flag de ambiente que desativa a exposição do login social |
+| `GOOGLE_CLIENT_ID` | Valor final exportado para os componentes consumidores |
 
-### Detalhes do componente `NewsSection`
+O módulo calcula `GOOGLE_CLIENT_ID` com base no build e na flag de ambiente. Quando `VITE_DISABLE_GOOGLE_LOGIN === 'true'`, o valor exportado é vazio e os componentes omitem os controles de login social.
 
-| Item | Valor |
-|------|-------|
-| Hook de consulta | `useQuery` |
-| Chave da query | `['home-news']` |
-| Retry | `false` |
-| Normalização dos dados | `useMemo` |
-| Tipo esperado | `NewsDto[]` |
+### Estrutura do helper
 
-### Configuração de ambiente
+| Constante | Responsabilidade |
+|-----------|-----------------|
+| `isGoogleLoginDisabled` | Indica se a interface de Google fica desabilitada |
+| `buildClientId` | Lê o client ID do ambiente de build |
+| `GOOGLE_CLIENT_ID` | Exporta `''` ou o client ID válido |
 
-| Variável | Descrição |
-|----------|-------------|
-| `VITE_APP_NEWS_API_URL` | Endpoint completo da API de notícias exibidas na Home |
+### Fluxo de uso
 
-### Implementação da requisição
+1. `AuthWrapper` lê `GOOGLE_CLIENT_ID` e envolve a árvore com `GoogleOAuthProvider` quando o valor é válido.
+2. `Login` usa a constante para decidir a presença do botão `GoogleLogin`.
+3. `InterfaceLoginSettings` usa a mesma constante para exibir a prévia do botão e o texto “ou com e-mail”.
+4. `UserPreferencesWrapper` envolve a página de preferências com `GoogleOAuthProvider` quando o login social está habilitado.
+5. `UserPreferencesPage` consulta `GOOGLE_CLIENT_ID` para controlar a renderização da seção “Contas conectadas”.
 
-```ts
-import axios from 'axios'
-import { get } from '../../../../api/axios'
-import { HomeEndpoints } from '../../../../api/endpoints/HomeEndpoints'
-import { getProjectEnvVariables } from '../../../../shared/projectEnvVariables'
-import type {
-  SetupLevelDto,
-  AnnouncementDto,
-  NewsDto,
-} from '../types'
+### Provider OAuth
 
-export const getNews = () => {
-  const { VITE_APP_NEWS_API_URL } = getProjectEnvVariables().envVariables
-  return axios.get<NewsDto[]>(VITE_APP_NEWS_API_URL).then(res => res.data)
-}
-```
+| Componente | Responsabilidade |
+|------------|-----------------|
+| `GoogleOAuthProvider` | Disponibiliza o client ID para componentes da biblioteca `@react-oauth/google` |
+| `GoogleLogin` | Renderiza o botão de entrada com conta Google |
+| `GOOGLE_CLIENT_ID` | Define se o provider e os controles ficam ativos |
 
-### Normalização da resposta
+### Login na tela de acesso
 
-```ts
-const news = useMemo(() => {
-  if (!response || !(response instanceof Array)) return []
-  return response;
-}, [response])
-```
+Quando `GOOGLE_CLIENT_ID` está disponível, a tela de login renderiza o botão social junto da alternativa por e-mail. O componente `Login` consome a constante compartilhada e a envia para o `GoogleLogin` por meio do provider OAuth já existente na árvore.
+
+| Prop | Tipo | Responsabilidade |
+|------|------|-----------------|
+| `locale` | `string` | Define o idioma da interface do botão |
+| `size` | `string` | Define o tamanho visual do botão |
+| `text` | `string` | Define a mensagem exibida pelo botão |
+| `onSuccess` | função | Recebe o resultado do login social |
+| `onError` | função | Trata falhas do fluxo OAuth |
+
+### Prévia da tela de login nas preferências
+
+`InterfaceLoginSettings` usa `GOOGLE_CLIENT_ID` para controlar a exibição da área de preview.
+
+| Condição | Interface exibida |
+|----------|-------------------|
+| `GOOGLE_CLIENT_ID` válido | Botão “Continuar com Google” e separador “ou com e-mail” |
+| `GOOGLE_CLIENT_ID` vazio | Somente campos de e-mail e senha na prévia |
+
+### Contas conectadas nas preferências do usuário
+
+`UserPreferencesPage` calcula `showConnectedAccounts` a partir do estado de conexão com Google e da disponibilidade do client ID.
+
+| Expressão | Finalidade |
+|-----------|------------|
+| `isGoogleConnected` | Indica se a conta do usuário já está vinculada ao Google |
+| `!!GOOGLE_CLIENT_ID` | Indica se o login social está disponível no ambiente |
+| `showConnectedAccounts` | Controla a exibição da seção “Contas conectadas” |
+
+#### Fluxo da seção
+
+1. A página lê os dados de sessão e perfil.
+2. `showConnectedAccounts` define se a card “Contas conectadas” aparece.
+3. Se o usuário estiver conectado ao Google, o botão `Desconectar` é exibido.
+4. Se não houver vínculo e `GOOGLE_CLIENT_ID` estiver disponível, o componente `GoogleLogin` aparece para vinculação.
+5. Quando a conexão não está habilitada no ambiente, a seção permanece oculta.
+
+#### Estrutura da seção
+
+| Elemento | Responsabilidade |
+|----------|-----------------|
+| `MetronicCard` | Contêiner visual da seção |
+| `GoogleLogin` | Ação de conexão com a conta Google |
+| `sendUnLinkGoogleAccountRequest()` | Desvincula a conta conectada |
+| `handleGoogleLoginSuccess()` | Processa a associação da conta após login |
+| `handleGoogleLoginError()` | Trata erro de autenticação social |
 
 ## Contexto do Cliente no Módulo de Agente
 
