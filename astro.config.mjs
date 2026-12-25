@@ -126,6 +126,11 @@ export default defineConfig({
           collapsed: true,
           items: versionSidebar('v1-42-8'),
         },
+                {
+          label: 'v1-47-0',
+          collapsed: true,
+          items: versionSidebar('v1-47-0'),
+        },
         // SNAPSHOT_INSERT_ABOVE
       ],
     }),

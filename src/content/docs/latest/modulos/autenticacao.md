@@ -606,6 +606,131 @@ Alguns componentes de dropdown, modal e seleção usam `React.JSX.Element` em ve
 | Label que aceita texto ou componente | `string | React.JSX.Element` |
 | Importação de tipo em modal | `type JSX` de `react` |
 
+## Aparência da interface
+
+A camada de aparência da interface controla o logotipo do sistema, o splash screen e os recursos visuais exibidos no carregamento. Esses componentes usam os valores persistidos da aparência e os padrões definidos em `@/app/consts/interfaceAppearance`.
+
+### Componentes principais
+
+| Arquivo | Responsabilidade |
+|---------|-----------------|
+| `src/app/modules/auth/appearance/LoginBrand.tsx` | Marca exibida na tela de login |
+| `src/app/modules/interface-appearance/InterfaceAppearance.tsx` | Orquestração do splash e da moldura visual da aplicação |
+| `src/app/modules/interface-appearance/SplashScreenMedia.tsx` | Renderização da mídia do splash: animação ou imagem |
+| `src/app/modules/interface-appearance/SystemLogo.tsx` | Logotipo do sistema exibido em áreas da interface |
+| `src/app/consts/interfaceAppearance` | Constantes de fallback visual do sistema |
+
+### Padrões visuais da marca
+
+| Constante | Uso |
+|-----------|-----|
+| `DEFAULT_SYSTEM_LOGO` | Imagem padrão do sistema para login e logotipo institucional |
+| `DEFAULT_SPLASH_ANIMATION` | Fonte padrão da animação de splash |
+| `DEFAULT_SPLASH_IMAGE` | Imagem de fallback da tela de carregamento |
+
+### `LoginBrand`
+
+O componente `LoginBrand` exibe a marca da tela de acesso e usa a imagem configurada da instância quando disponível.
+
+| Prop | Tipo | Responsabilidade |
+|------|------|-----------------|
+| `logoUrl` | `string \| null \| undefined` | URL da imagem de marca do sistema |
+| `systemName` | `string` | Nome do sistema exibido no texto alternativo |
+
+#### Fluxo visual
+
+1. `logoUrl` é avaliada como fonte principal.
+2. Quando a imagem falha, o componente mantém o estado `failedSource` para evitar repetição de erro.
+3. O fallback visual usa `DEFAULT_SYSTEM_LOGO`.
+4. `usesDefault` controla se o `onError` fica disponível.
+5. `clsx` aplica a classe `login-brand-default-image` quando a imagem padrão é usada.
+
+### `SystemLogo`
+
+O `SystemLogo` renderiza o logotipo institucional da interface a partir da aparência carregada.
+
+| Prop | Tipo | Responsabilidade |
+|------|------|-----------------|
+| `className` | `string`, opcional | Classes adicionais do wrapper |
+| `showName` | `boolean`, opcional | Controla se o nome do sistema participa da composição visual |
+| `appearance` | `InterfaceAppearanceDto`, opcional | Dados de aparência para pré-visualização |
+
+#### Fluxo de dados
+
+1. `useInterfaceAppearance()` lê a aparência persistida.
+2. `previewAppearance` tem precedência quando existe.
+3. `appearance.logo?.public_url` define a imagem principal.
+4. `DEFAULT_SYSTEM_LOGO` atua como fallback em `src` e `fallbackSrc`.
+5. `isDefaultLogo` define a classe visual da imagem padrão.
+
+### `InterfaceAppearance`
+
+O `InterfaceAppearance` envolve a aplicação e controla a tela de splash enquanto as preferências visuais são resolvidas.
+
+| Item | Responsabilidade |
+|------|-----------------|
+| `savedSplash` | Aparência do splash persistida na sessão |
+| `cachedSplash` | Splash lido do storage quando ainda não existe preferência resolvida |
+| `mediaType` | Tipo visual efetivo da mídia, derivado de `splash?.type` ou `SplashScreenType.LOTTIE` |
+| `sourceKey` | Chave estável usada para reprocessar a mídia quando a fonte muda |
+| `showsMedia` | Define se a mídia aparece antes do carregamento ou se a área visual permanece vazia |
+
+#### Fluxo de exibição do splash
+
+1. O componente lê a sessão autenticada e a aparência armazenada.
+2. `hasResolvedAppearance` define se a aparência já está estável para o usuário atual.
+3. `splash` recebe a configuração salva ou o cache da sessão.
+4. `sourceKey` deriva da mídia configurada ou do padrão de splash.
+5. `useSplashStartup(authenticated, currentUser?.id, loadingAppearance, sourceKey)` controla a visibilidade do splash durante a inicialização.
+6. `SplashScreenMedia` renderiza a mídia quando existe uma fonte válida.
+7. Quando não há mídia exibível, a área visual mantém um contêiner vazio de splash e o loader continua visível.
+
+#### Responsabilidade das props e estados
+
+| Item | Tipo | Descrição |
+|------|------|-------------|
+| `children` | `React.ReactNode` | Conteúdo principal da aplicação |
+| `currentUser?.id` | `string \| number \| undefined` | Identificador usado no controle de startup da splash |
+| `loadingAppearance` | `boolean` | Indica se a aparência ainda está em carregamento |
+| `authenticated` | `boolean` | Indica se há sessão ativa |
+
+### `SplashScreenMedia`
+
+O `SplashScreenMedia` decide entre animação Lottie e imagem estática conforme o tipo e a fonte da mídia.
+
+| Prop | Tipo | Responsabilidade |
+|------|------|-----------------|
+| `source` | `string \| undefined` | URL configurada da mídia |
+| `type` | `SplashScreenType` | Tipo da mídia exibida |
+| `systemName` | `string` | Nome usado no texto alternativo |
+| `onReady` | função | Callback chamado quando a mídia termina de carregar ou falha |
+
+#### Regras de exibição
+
+| Regra | Descrição |
+|-------|-------------|
+| `type === SplashScreenType.LOTTIE` | A mídia usa animação quando existe `source` válida |
+| `source` ausente | O componente usa o `DEFAULT_SPLASH_ANIMATION` para a animação ou `DEFAULT_SPLASH_IMAGE` para imagem de fallback |
+| Falha na animação | O componente exibe a imagem de fallback e informa a indisponibilidade da animação |
+| Falha na imagem | `SafeImage` usa `fallbackSrc` com `DEFAULT_SPLASH_IMAGE` |
+
+#### Fluxo interno
+
+1. O componente prepara `canvasRef` para a reprodução da animação.
+2. Quando há fonte de animação, `DotLottie` recebe `animationSource`.
+3. `onReady` é disparado no carregamento ou na falha para liberar a inicialização da aplicação.
+4. Quando a animação falha, a imagem de fallback assume o lugar da mídia.
+5. `defaultImageHeight` define altura fixa quando o recurso exibido é o fallback padrão.
+
+### Componentes visuais e carregamento
+
+| Componente | Responsabilidade |
+|------------|-----------------|
+| `SafeImage` | Carrega imagens com fallback e handlers de erro |
+| `SplashScreenMedia` | Decide entre animação e imagem estática |
+| `InterfaceAppearanceStyles` | Define os estilos do shell de carregamento |
+| `loader-wrapper` | Agrupa o indicador de carregamento textual e visual |
+
 ## Veja Também
 
 - [Error Handling](/arquitetura/error-handling/) — Tratamento centralizado de erros, incluindo erros de autenticação
