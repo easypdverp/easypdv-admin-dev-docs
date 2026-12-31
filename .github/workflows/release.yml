@@ -13,11 +13,14 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    # guarda a chave do robô; só jobs da main conseguem ler
+    environment: release
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
+          # a main só aceita push de Gabriel, Wagner e desta chave; o GITHUB_TOKEN é recusado
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - uses: actions/setup-node@v4
         with:
@@ -29,4 +32,4 @@ jobs:
       - name: Run semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx semantic-release
+        run: npx semantic-release --repository-url git@github.com:${{ github.repository }}.git
